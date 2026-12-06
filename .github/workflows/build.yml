@@ -1,0 +1,243 @@
+name: Build APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - name: Crea il progetto
+        run: |
+          set -e
+          mkdir -p proj
+          cat > proj/settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "ZapprTV"
+          include(":app")
+          EOF
+          cat > proj/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+          cat > proj/gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2g
+          EOF
+          mkdir -p proj/app
+          cat > proj/app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.zapprtv"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.example.zapprtv"
+                  minSdk = 21
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          EOF
+          mkdir -p proj/app/src/main/res/values
+          cat > proj/app/src/main/res/values/strings.xml <<'EOF'
+          <resources>
+              <string name="app_name">Zappr</string>
+          </resources>
+          EOF
+          mkdir -p proj/app/src/main/res/values
+          cat > proj/app/src/main/res/values/styles.xml <<'EOF'
+          <resources>
+              <style name="Theme.Zappr" parent="@android:style/Theme.Material.NoActionBar">
+                  <item name="android:windowBackground">@android:color/black</item>
+              </style>
+          </resources>
+          EOF
+          mkdir -p proj/app/src/main/java/com/example/zapprtv
+          cat > proj/app/src/main/java/com/example/zapprtv/MainActivity.kt <<'EOF'
+          package com.example.zapprtv
+
+          import android.annotation.SuppressLint
+          import android.app.Activity
+          import android.graphics.Color
+          import android.os.Bundle
+          import android.view.KeyEvent
+          import android.view.View
+          import android.view.WindowManager
+          import android.webkit.WebChromeClient
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+          import android.widget.FrameLayout
+          import android.widget.Toast
+
+          class MainActivity : Activity() {
+
+              private val url = "https://zappr.stream/"
+
+              private lateinit var root: FrameLayout
+              private lateinit var web: WebView
+              private var customView: View? = null
+              private var customCallback: WebChromeClient.CustomViewCallback? = null
+              private var lastBack = 0L
+
+              // Gestisce il video a schermo intero
+              private val chrome = object : WebChromeClient() {
+                  override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                      customView = view
+                      customCallback = callback
+                      root.addView(view, FrameLayout.LayoutParams(-1, -1))
+                      web.visibility = View.GONE
+                  }
+
+                  override fun onHideCustomView() {
+                      customView?.let { root.removeView(it) }
+                      customView = null
+                      customCallback?.onCustomViewHidden()
+                      customCallback = null
+                      web.visibility = View.VISIBLE
+                  }
+              }
+
+              @SuppressLint("SetJavaScriptEnabled")
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+                  root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+                  web = WebView(this).apply {
+                      setBackgroundColor(Color.BLACK)
+                      settings.javaScriptEnabled = true
+                      settings.domStorageEnabled = true
+                      settings.mediaPlaybackRequiresUserGesture = false
+                      webViewClient = WebViewClient()
+                      webChromeClient = chrome
+                      isFocusable = true
+                      requestFocus()
+                  }
+                  root.addView(web, FrameLayout.LayoutParams(-1, -1))
+                  setContentView(root)
+
+                  if (savedInstanceState == null) web.loadUrl(url) else web.restoreState(savedInstanceState)
+              }
+
+              override fun onSaveInstanceState(outState: Bundle) {
+                  super.onSaveInstanceState(outState)
+                  web.saveState(outState)
+              }
+
+              override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+                  if (keyCode == KeyEvent.KEYCODE_BACK) {
+                      when {
+                          customView != null -> chrome.onHideCustomView()
+                          web.canGoBack() -> web.goBack()
+                          else -> {
+                              val now = System.currentTimeMillis()
+                              if (now - lastBack < 2000) {
+                                  finish()
+                              } else {
+                                  lastBack = now
+                                  Toast.makeText(this, "Premi ancora Indietro per uscire", Toast.LENGTH_SHORT).show()
+                              }
+                          }
+                      }
+                      return true
+                  }
+                  return super.onKeyDown(keyCode, event)
+              }
+
+              override fun onPause() { super.onPause(); web.onPause() }
+              override fun onResume() { super.onResume(); web.onResume() }
+              override fun onDestroy() { web.destroy(); super.onDestroy() }
+          }
+          EOF
+          mkdir -p proj/app/src/main
+          cat > proj/app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+              <uses-feature android:name="android.software.leanback" android:required="false" />
+
+              <application
+                  android:allowBackup="false"
+                  android:hardwareAccelerated="true"
+                  android:icon="@drawable/ic_launcher"
+                  android:banner="@drawable/banner"
+                  android:label="@string/app_name"
+                  android:theme="@style/Theme.Zappr">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation|uiMode">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                          <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+          mkdir -p proj/app/src/main/res/drawable
+          cat > proj/app/src/main/res/drawable/ic_launcher.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="96dp" android:height="96dp"
+              android:viewportWidth="96" android:viewportHeight="96">
+              <path android:fillColor="#242424"
+                  android:pathData="M21,0 H75 A21,21 0 0 1 96,21 V75 A21,21 0 0 1 75,96 H21 A21,21 0 0 1 0,75 V21 A21,21 0 0 1 21,0 Z" />
+              <path android:strokeColor="#FFFFFF" android:strokeWidth="2.9"
+                  android:pathData="M22,19.2 H74 A7.7,7.7 0 0 1 81.6,26.9 V69.1 A7.7,7.7 0 0 1 74,76.8 H22 A7.7,7.7 0 0 1 14.4,69.1 V26.9 A7.7,7.7 0 0 1 22,19.2 Z" />
+              <path android:fillColor="#00C8AA"
+                  android:pathData="M32.6,33.6 L63.4,33.6 L63.4,41.3 L41.8,54.7 L63.4,54.7 L63.4,62.4 L32.6,62.4 L32.6,54.7 L54.2,41.3 L32.6,41.3 Z" />
+          </vector>
+          EOF
+          mkdir -p proj/app/src/main/res/drawable
+          cat > proj/app/src/main/res/drawable/banner.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="320dp" android:height="180dp"
+              android:viewportWidth="320" android:viewportHeight="180">
+              <path android:fillColor="#242424" android:pathData="M0,0 H320 V180 H0 Z" />
+              <path android:strokeColor="#FFFFFF" android:strokeWidth="4"
+                  android:pathData="M118,36 H202 A10,10 0 0 1 212,46 V134 A10,10 0 0 1 202,144 H118 A10,10 0 0 1 108,134 V46 A10,10 0 0 1 118,36 Z" />
+              <path android:fillColor="#00C8AA"
+                  android:pathData="M130,60 L190,60 L190,75 L148,105 L190,105 L190,120 L130,120 L130,105 L172,75 L130,75 Z" />
+          </vector>
+          EOF
+      - name: Compila
+        run: gradle -p proj assembleDebug --no-daemon
+      - name: Pubblica APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp proj/app/build/outputs/apk/debug/app-debug.apk ZapprTV.apk
+          gh release delete latest --cleanup-tag -y --repo "$GITHUB_REPOSITORY" || true
+          gh release create latest ZapprTV.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Zappr TV" --notes "APK per Thomson 240M"
